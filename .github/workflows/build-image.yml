@@ -12,6 +12,11 @@ name: Build image
 #   <yt-dlp version>-r<N>     the same yt-dlp with newer FFmpeg, Deno or Debian, from N = 2
 on:
   workflow_call:
+    secrets:
+      # A secret of the environment release. The jobs that set that environment get its value, but
+      # only when the caller passes the secret by name.
+      DOCKERHUB_TOKEN:
+        required: false
 
 permissions: {}
 

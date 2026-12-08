@@ -16,7 +16,7 @@ Not affiliated with the yt-dlp, FFmpeg or Deno projects.
 ```sh
 docker run --rm --read-only --tmpfs /tmp:exec \
   --user "$(id -u):$(id -g)" -v "$PWD:/downloads" \
-  staticwire/yt-dlp-docker:<version> <URL>
+  staticwire/yt-dlp-docker <URL>
 ```
 
 yt-dlp unpacks itself into `/tmp`, so a read-only container needs `--tmpfs /tmp:exec`.
@@ -25,16 +25,23 @@ yt-dlp unpacks itself into `/tmp`, so a read-only container needs `--tmpfs /tmp:
 COPY --from=staticwire/yt-dlp-docker:<version>-bin@sha256:<digest> /yt-dlp /usr/local/bin/yt-dlp
 ```
 
+The binary needs a glibc-based image such as Debian; it does not run on Alpine.
+
 ## Tags
 
 - `<version>` and `<version>-bin` are published once and never rebuilt.
 - A rebuild with newer FFmpeg, Deno or base image for the same yt-dlp gets `<version>-r2`, `-r3`, …
 - `latest` and `latest-bin` follow the newest images.
 
-New yt-dlp releases are published the same day. FFmpeg and Deno updates arrive through pull
-requests that CI tests on both architectures before they merge.
+Pin a digest to keep an image fixed. FFmpeg, Deno and base image fixes reach `latest` and the
+newest `-rN`, never an older tag. All tags: <https://hub.docker.com/r/staticwire/yt-dlp-docker/tags>
+
+New yt-dlp releases are usually published within a day. FFmpeg and Deno updates arrive through
+pull requests that CI tests on both architectures before they merge.
 
 ## Verify
+
+With cosign 3 or newer:
 
 ```sh
 cosign verify staticwire/yt-dlp-docker@<digest> \
@@ -42,8 +49,8 @@ cosign verify staticwire/yt-dlp-docker@<digest> \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-Provenance (SLSA Build Level 3), SBOM, upstream checks and the repository settings are described
-in [docs/supply-chain.md](docs/supply-chain.md).
+Provenance (SLSA Build Level 3), SBOM and upstream checks:
+[docs/supply-chain.md](docs/supply-chain.md).
 
 ## License
 

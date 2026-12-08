@@ -12,7 +12,8 @@
 The yt-dlp key is `yt-dlp-signing-key.asc`, a copy of upstream
 [`public.key`](https://github.com/yt-dlp/yt-dlp/blob/master/public.key), pinned by fingerprint
 `AC0C BBE6 848D 6A87 3464  AF4E 57CF 6593 3B5A 7581` and checked with `sqv`. FFmpeg-Builds
-publishes checksums but no signature, so its archives are pinned when an update is proposed.
+publishes checksums but no signature, so its archives are pinned when an update is proposed, and
+their checksums must match the digests GitHub recorded when the archives were uploaded.
 FFmpeg is a development-branch build, not a numbered release; `ffplay` is left out.
 `/usr/share/licenses/ffmpeg/SOURCE` in the image names the source it was built from.
 
@@ -22,41 +23,52 @@ FFmpeg is a development-branch build, not a numbered release; `ffplay` is left o
 merges after CI:
 
 - yt-dlp: each release, at once.
-- FFmpeg: the last build of each month (upstream keeps those, it prunes the daily ones).
-- Deno: the newest stable release after a 7-day cooldown.
+- FFmpeg: the last build of each month, once it is 7 days old (upstream keeps those, it prunes
+  the daily ones).
+- Deno: the newest stable release of the same major version after a 7-day cooldown. A new major
+  version is moved by hand.
 
-Dependabot updates actions and images with the same cooldown.
+A failed update or publish run, and an update that has not merged after two days, open an issue.
+
+Dependabot updates actions and images with the same cooldown; digest and patch updates of images
+merge after CI, the rest waits for review.
 
 ## Attestations and signatures
 
-Each image index carries SLSA v1 provenance and, for the runtime image, an SPDX SBOM, both made
-with [`actions/attest`](https://github.com/actions/attest), plus a keyless cosign signature. All
-three are signed by the reusable workflow `.github/workflows/build-image.yml`, which is what
-makes the provenance
+Each image index carries SLSA v1 provenance and, for the runtime image, an SPDX SBOM of its amd64
+image, both made with [`actions/attest`](https://github.com/actions/attest), plus a keyless
+cosign signature. All three are signed by the reusable workflow
+`.github/workflows/build-image.yml`, which is what makes the provenance
 [SLSA Build Level 3](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/increase-security-rating).
-Images are pushed by digest and tagged only after they are attested and signed.
+Images are pushed by digest and tagged only after they are attested and signed. A version tag
+never moves: if a registry already has it on another digest, the run stops.
 
 ```sh
-IMAGE=ghcr.io/staticwire/yt-dlp-docker
+IMAGE=docker.io/staticwire/yt-dlp-docker
 DIGEST=$(docker buildx imagetools inspect "$IMAGE:<tag>" --format '{{json .Manifest.Digest}}' | tr -d '"')
 
-gh attestation verify "oci://$IMAGE@$DIGEST" --owner staticwire \
+gh attestation verify "oci://$IMAGE@$DIGEST" --repo staticwire/yt-dlp-docker \
   --signer-workflow staticwire/yt-dlp-docker/.github/workflows/build-image.yml \
   --source-ref refs/heads/main --deny-self-hosted-runners
 
 # SBOM of the runtime image
-gh attestation verify "oci://$IMAGE@$DIGEST" --owner staticwire \
+gh attestation verify "oci://$IMAGE@$DIGEST" --repo staticwire/yt-dlp-docker \
   --signer-workflow staticwire/yt-dlp-docker/.github/workflows/build-image.yml \
+  --source-ref refs/heads/main --deny-self-hosted-runners \
   --predicate-type https://spdx.dev/Document/v2.3
 ```
 
 ## Workflow hardening
 
 Actions are pinned by commit SHA and images by digest. Workflows start from `permissions: {}`,
-checkouts keep no credentials, and only the publish job can write packages or get an OIDC token.
+and checkouts keep no credentials. The job that pushes an image cannot sign it. The job that
+signs and attests it runs no build or SBOM tool. syft, which makes the SBOM, runs in a job with
+no permission, token or registry login. The mirror job, which copies verified tags to
+Docker Hub, signs the copies.
+
 zizmor (pedantic), actionlint and shellcheck run on every pull request. Builds are reproducible
-(`SOURCE_DATE_EPOCH`, `rewrite-timestamp`) and each architecture is tested on a native runner
-before anything is pushed.
+(`SOURCE_DATE_EPOCH`, `rewrite-timestamp`). Each architecture is tested on a native runner before
+anything is pushed, and the published image is run again by its digest on both.
 
 ## Local build
 

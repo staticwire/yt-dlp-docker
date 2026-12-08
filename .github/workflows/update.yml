@@ -26,6 +26,7 @@ jobs:
       contents: write # commits versions.env to the update branch through the API
       pull-requests: write # opens the pull request and turns on its auto-merge
       actions: write # starts CI on the branch: events of GITHUB_TOKEN start no workflow
+      issues: write # reports a failed run or a pull request that does not merge
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -133,3 +134,30 @@ jobs:
             echo "::warning::Could not turn on auto-merge for #$number"
           fi
           gh workflow run ci.yml --repo "$REPO" --ref "$BRANCH"
+
+      # A proposal whose CI fails stays open and is proposed again every day, so the images age
+      # without a sign; an issue says so after two days. A failure of this job does the same.
+      - name: Check that the update merges
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          owner=${REPO%%/*}
+          pr=$(gh api "repos/$REPO/pulls?state=open&head=$owner:$BRANCH" --jq '.[0] | select(.) | "\(.number) \(.created_at)"')
+          if [[ -n "$pr" ]]; then
+            number=${pr%% *}
+            created=$(date -u -d "${pr#* }" +%s)
+            if (($(date -u +%s) - created > 2 * 24 * 3600)); then
+              .github/scripts/report-issue.sh "Update is stuck" \
+                "Pull request #$number has not merged for more than two days; its checks show why."
+            fi
+          fi
+
+      - name: Report the failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: .github/scripts/report-issue.sh "Update failed" "$RUN_URL"

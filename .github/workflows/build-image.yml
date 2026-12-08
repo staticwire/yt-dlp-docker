@@ -48,6 +48,7 @@ jobs:
       inputs: ${{ steps.versions.outputs.inputs }}
       matrix: ${{ steps.plan.outputs.matrix }}
       mirror: ${{ steps.plan.outputs.mirror }}
+      dockerhub-image: ${{ steps.plan.outputs.dockerhub-image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -63,8 +64,14 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      # A failed Docker Hub login, such as an expired token, must not stop the GHCR images: the
+      # run then publishes to GHCR alone, the docker-hub job fails it, and the next run that logs
+      # in copies the missing tags
+      - name: Log in to Docker Hub
+        id: dockerhub
         if: env.DOCKERHUB_IMAGE != ''
+        continue-on-error: true
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: docker.io
           username: ${{ vars.DOCKERHUB_USERNAME }}
@@ -76,17 +83,23 @@ jobs:
           VERSION: ${{ steps.versions.outputs.version }}
           INPUTS: ${{ steps.versions.outputs.inputs }}
           GH_TOKEN: ${{ github.token }}
+          DOCKERHUB_IMAGE: ${{ steps.dockerhub.outcome == 'success' && env.DOCKERHUB_IMAGE || '' }}
         run: |
-          # GHCR answers "denied" for a package that does not exist yet; any other "denied", such
-          # as an expired token, must not look like a missing tag
-          if gh api "orgs/${GITHUB_REPOSITORY_OWNER}/packages/container/yt-dlp-docker" >/dev/null 2>"$RUNNER_TEMP/pkg.err"; then
-            package=true
-          elif grep -q 'HTTP 404' "$RUNNER_TEMP/pkg.err"; then
-            package=false
-          else
-            echo "::error::Could not read the package: $(cat "$RUNNER_TEMP/pkg.err")"
-            exit 1
-          fi
+          echo "dockerhub-image=$DOCKERHUB_IMAGE" >>"$GITHUB_OUTPUT"
+
+          # GHCR answers 404 for a package that does not exist yet; any other answer, such as an
+          # expired token, must not look like a missing tag
+          status=$(curl -sS -o "$RUNNER_TEMP/pkg.json" -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "$GITHUB_API_URL/orgs/$GITHUB_REPOSITORY_OWNER/packages/container/yt-dlp-docker")
+          case $status in
+            200) package=true ;;
+            404) package=false ;;
+            *)
+              echo "::error::Could not read the package: HTTP $status $(cat "$RUNNER_TEMP/pkg.json")"
+              exit 1
+              ;;
+          esac
 
           # Prints the raw index of a tag. Returns 1 only when the registry says the tag does not
           # exist, and 2 on any other error, such as a rate limit, which stops the run instead of
@@ -199,11 +212,11 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: .github/scripts/smoke-test.sh "linux/$ARCH"
 
-  # The only job with write permissions, one per image. It builds the image that the tests ran
-  # (the build is reproducible: SOURCE_DATE_EPOCH and rewrite-timestamp fix every timestamp),
-  # pushes it, and attests and signs the digest that the registries hold.
-  publish:
-    name: publish (${{ matrix.target }})
+  # Builds and pushes each image by digest, one per target. The build is reproducible
+  # (SOURCE_DATE_EPOCH and rewrite-timestamp fix every timestamp), so it is the image that the
+  # tests ran. This job can push but cannot sign: it gets no OIDC token.
+  push:
+    name: push (${{ matrix.target }})
     needs: [plan, test]
     strategy:
       fail-fast: false
@@ -217,13 +230,9 @@ jobs:
       deployment: false
     permissions:
       contents: read
-      packages: write # pushes the image, its attestations and its signature to ghcr.io
-      id-token: write # gets the OIDC token for the Sigstore certificates of attest and cosign
-      attestations: write # stores the provenance and SBOM attestations on GitHub
-      artifact-metadata: write # actions/attest records where the image is stored
+      packages: write # pushes the image to ghcr.io
     env:
-      # Docker Hub is optional: without the variable the image goes to GHCR alone
-      DOCKERHUB_IMAGE: ${{ vars.DOCKERHUB_REPOSITORY && format('docker.io/{0}', vars.DOCKERHUB_REPOSITORY) || '' }}
+      DOCKERHUB_IMAGE: ${{ needs.plan.outputs.dockerhub-image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -266,8 +275,6 @@ jobs:
         id: push
         env:
           TARGET: ${{ matrix.target }}
-          TAG: ${{ matrix.tag }}
-          LATEST: ${{ matrix.latest }}
           VERSION: ${{ needs.plan.outputs.version }}
           INPUTS: ${{ needs.plan.outputs.inputs }}
           BUILD_ARGS: ${{ needs.plan.outputs.build-args }}
@@ -312,7 +319,120 @@ jobs:
             echo "::error::The build reported no image digest: '$digest'"
             exit 1
           fi
+          mkdir -p "$RUNNER_TEMP/digest"
+          printf '%s\n' "$digest" >"$RUNNER_TEMP/digest/digest"
+
+      # A matrix job has no outputs of its own per target, so the digest travels as an artifact
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.target }}
+          path: ${{ runner.temp }}/digest/digest
+          retention-days: 1
+          if-no-files-found: error
+
+  # syft is a third-party binary that the action downloads at run time, so it runs in a job
+  # without any permission, token or registry login: it reads the public image and hands over
+  # the SBOM as an artifact, which the release job attests. The runtime image holds Debian
+  # packages and three binaries; the bin image holds one file whose SHA-256 the signed upstream
+  # sums already give, so it gets no SBOM. syft reads the amd64 image of the index.
+  sbom:
+    name: sbom
+    needs: [plan, push]
+    if: contains(needs.plan.outputs.matrix, '"runtime"')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: digest-runtime
+          path: ${{ runner.temp }}/digest
+
+      - name: Read the digest
+        id: digest
+        run: |
+          digest=$(cat "$RUNNER_TEMP/digest/digest")
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Unexpected digest: '$digest'"
+            exit 1
+          fi
           echo "digest=$digest" >>"$GITHUB_OUTPUT"
+
+      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ env.IMAGE }}@${{ steps.digest.outputs.digest }}
+          syft-version: v1.57.2
+          format: spdx-json
+          output-file: ${{ runner.temp }}/sbom/sbom.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: ${{ runner.temp }}/sbom/sbom.spdx.json
+          retention-days: 1
+          if-no-files-found: error
+
+  # The only job that can sign, one per image: it attests and signs the digest that the push
+  # job left in the registries, checks it the way consumers do, and only then tags it.
+  release:
+    name: release (${{ matrix.target }})
+    needs: [plan, push, sbom]
+    # sbom is skipped when no runtime image is published
+    if: >-
+      !cancelled() && needs.push.result == 'success' &&
+      (needs.sbom.result == 'success' || needs.sbom.result == 'skipped')
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment:
+      name: release
+      deployment: false
+    permissions:
+      packages: write # pushes the attestations, the signature and the tags to ghcr.io
+      id-token: write # gets the OIDC token for the Sigstore certificates of attest and cosign
+      attestations: write # stores the provenance and SBOM attestations on GitHub
+      artifact-metadata: write # actions/attest records where the image is stored
+    env:
+      DOCKERHUB_IMAGE: ${{ needs.plan.outputs.dockerhub-image }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: digest-${{ matrix.target }}
+          path: ${{ runner.temp }}/digest
+
+      - name: Read the digest
+        id: push
+        run: |
+          digest=$(cat "$RUNNER_TEMP/digest/digest")
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Unexpected digest: '$digest'"
+            exit 1
+          fi
+          echo "digest=$digest" >>"$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: matrix.target == 'runtime'
+        with:
+          name: sbom
+          path: ${{ runner.temp }}/sbom
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: env.DOCKERHUB_IMAGE != ''
+        with:
+          registry: docker.io
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       # SLSA build provenance, signed with a Sigstore certificate for this workflow and stored
       # both on GitHub and next to the image in each registry
@@ -331,26 +451,13 @@ jobs:
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
 
-      # The runtime image holds Debian packages and three binaries; the bin image holds one file
-      # whose SHA-256 the signed upstream sums already give, so it gets no SBOM. syft reads the
-      # amd64 image of the index.
-      - name: Generate the SBOM
-        if: matrix.target == 'runtime'
-        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
-        with:
-          image: ${{ env.IMAGE }}@${{ steps.push.outputs.digest }}
-          format: spdx-json
-          output-file: ${{ runner.temp }}/sbom.spdx.json
-          upload-artifact: false
-          upload-release-assets: false
-
       - name: Attest the SBOM (GHCR)
         if: matrix.target == 'runtime'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.push.outputs.digest }}
-          sbom-path: ${{ runner.temp }}/sbom.spdx.json
+          sbom-path: ${{ runner.temp }}/sbom/sbom.spdx.json
           push-to-registry: true
 
       - name: Attest the SBOM (Docker Hub)
@@ -359,7 +466,7 @@ jobs:
         with:
           subject-name: ${{ env.DOCKERHUB_IMAGE }}
           subject-digest: ${{ steps.push.outputs.digest }}
-          sbom-path: ${{ runner.temp }}/sbom.spdx.json
+          sbom-path: ${{ runner.temp }}/sbom/sbom.spdx.json
           push-to-registry: true
 
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
@@ -398,7 +505,9 @@ jobs:
             fi
           done
 
-      # GHCR is the record that the plan job reads, so its tags come last
+      # GHCR is the record that the plan job reads, so its tags come last. A version tag never
+      # moves: if a registry already has it on another digest, for example after a run that
+      # failed between the two registries, the run stops instead of replacing it.
       - name: Tag the image
         env:
           TAG: ${{ matrix.tag }}
@@ -406,13 +515,67 @@ jobs:
           DIGEST: ${{ steps.push.outputs.digest }}
         run: |
           for image in ${DOCKERHUB_IMAGE:+"$DOCKERHUB_IMAGE"} "$IMAGE"; do
-            docker buildx imagetools create -t "$image:$TAG" -t "$image:$LATEST" "$image@$DIGEST"
+            tags=(-t "$image:$LATEST")
+            if current=$(docker buildx imagetools inspect "$image:$TAG" --format '{{json .Manifest.Digest}}' 2>&1); then
+              current=$(tr -d '"' <<<"$current")
+              if [[ "$current" != "$DIGEST" ]]; then
+                echo "::error::$image:$TAG already points to $current, not to $DIGEST"
+                exit 1
+              fi
+            elif grep -qiE 'not found|manifest unknown' <<<"$current"; then
+              tags+=(-t "$image:$TAG")
+            else
+              echo "::error::Could not inspect $image:$TAG: $current"
+              exit 1
+            fi
+            docker buildx imagetools create "${tags[@]}" "$image@$DIGEST"
             got=$(docker buildx imagetools inspect "$image:$TAG" --format '{{json .Manifest.Digest}}' | tr -d '"')
             if [[ "$got" != "$DIGEST" ]]; then
               echo "::error::$image:$TAG points to $got, expected $DIGEST"
               exit 1
             fi
           done
+
+  # Runs the published runtime image by its digest on each architecture, without any
+  # permission: the image that users pull, not a local build of it
+  check:
+    name: check (${{ matrix.arch }})
+    needs: [plan, release]
+    if: contains(needs.plan.outputs.matrix, '"runtime"')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: digest-runtime
+          path: ${{ runner.temp }}/digest
+
+      - name: Run the published image
+        env:
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          digest=$(cat "$RUNNER_TEMP/digest/digest")
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Unexpected digest: '$digest'"
+            exit 1
+          fi
+          got=$(docker run --rm --platform "linux/$ARCH" --read-only --tmpfs /tmp:exec --network none \
+            "$IMAGE@$digest" --version)
+          if [[ "$got" != "$VERSION" ]]; then
+            echo "::error::$IMAGE@$digest on $ARCH prints '$got', expected $VERSION"
+            exit 1
+          fi
+          echo "$IMAGE@$digest on $ARCH: yt-dlp $got"
 
   # Copies tags that GHCR has and Docker Hub lacks, by digest, and signs the copies. The
   # attestations of a digest are stored on GitHub, so gh attestation verify finds them for the
@@ -431,7 +594,7 @@ jobs:
       packages: read # reads the images from ghcr.io
       id-token: write # gets the OIDC token for the Sigstore certificate of cosign
     env:
-      DOCKERHUB_IMAGE: docker.io/${{ vars.DOCKERHUB_REPOSITORY }}
+      DOCKERHUB_IMAGE: ${{ needs.plan.outputs.dockerhub-image }}
     steps:
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -479,3 +642,20 @@ jobs:
             cosign sign --yes "$DOCKERHUB_IMAGE@$digest"
             echo "$DOCKERHUB_IMAGE:$tag = $digest"
           done
+
+  # Fails the run when Docker Hub is configured but the plan job could not log in, so a broken
+  # token shows up as a failed run while the GHCR images still go out
+  docker-hub:
+    name: docker-hub
+    needs: [plan, release, mirror]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      vars.DOCKERHUB_REPOSITORY != '' && needs.plan.outputs.dockerhub-image == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Report the failed login
+        run: |
+          echo "::error::Could not log in to Docker Hub: images went to GHCR only, and the next run that logs in copies them"
+          exit 1

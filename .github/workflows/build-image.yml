@@ -28,14 +28,21 @@ jobs:
     name: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    # Reads the Docker Hub variables and logs in there to compare the tags of both registries
+    environment:
+      name: release
+      deployment: false
     permissions:
       contents: read
       packages: read # reads the tags of the package, which is private until its visibility changes
+    env:
+      DOCKERHUB_IMAGE: ${{ vars.DOCKERHUB_REPOSITORY && format('docker.io/{0}', vars.DOCKERHUB_REPOSITORY) || '' }}
     outputs:
       build-args: ${{ steps.versions.outputs.build-args }}
       version: ${{ steps.versions.outputs.version }}
       inputs: ${{ steps.versions.outputs.inputs }}
       matrix: ${{ steps.plan.outputs.matrix }}
+      mirror: ${{ steps.plan.outputs.mirror }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,6 +57,13 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: env.DOCKERHUB_IMAGE != ''
+        with:
+          registry: docker.io
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Find the missing tags
         id: plan
@@ -118,7 +132,40 @@ jobs:
 
           matrix=$(printf '%s\n' "${entries[@]}" | jq -sc .)
           echo "Publishing: $matrix"
-          echo "matrix=$matrix" >>"$GITHUB_OUTPUT"
+
+          # Tags that GHCR has and Docker Hub lacks, for example those published before Docker
+          # Hub was configured, are copied there by digest. A latest tag is left to the publish
+          # job when it publishes a new image of the same target.
+          mirror=()
+          if [[ -n "$DOCKERHUB_IMAGE" ]]; then
+            candidates=("$VERSION-bin")
+            tag=$VERSION
+            n=1
+            while lookup "$tag"; do
+              candidates+=("$tag")
+              n=$((n + 1))
+              tag="$VERSION-r$n"
+            done
+            jq -e 'any(.target == "bin")' <<<"$matrix" >/dev/null || candidates+=(latest-bin)
+            jq -e 'any(.target == "runtime")' <<<"$matrix" >/dev/null || candidates+=(latest)
+            for tag in "${candidates[@]}"; do
+              lookup "$tag" || continue
+              out=
+              if out=$(docker buildx imagetools inspect --raw "$DOCKERHUB_IMAGE:$tag" 2>&1); then
+                continue
+              elif ! grep -qiE 'not found|manifest unknown|denied|unauthorized' <<<"$out"; then
+                echo "::error::Could not inspect $DOCKERHUB_IMAGE:$tag: $out"
+                exit 1
+              fi
+              mirror+=("$tag")
+            done
+          fi
+          mirror_json=$(printf '%s\n' "${mirror[@]}" | jq -Rsc 'split("\n") | map(select(. != ""))')
+          echo "Copying to Docker Hub: $mirror_json"
+          {
+            echo "matrix=$matrix"
+            echo "mirror=$mirror_json"
+          } >>"$GITHUB_OUTPUT"
 
   # Builds each architecture on a native runner and runs the image the way it is meant to be used
   test:
@@ -360,4 +407,70 @@ jobs:
               echo "::error::$image:$TAG points to $got, expected $DIGEST"
               exit 1
             fi
+          done
+
+  # Copies tags that GHCR has and Docker Hub lacks, by digest, and signs the copies. The
+  # attestations of a digest are stored on GitHub, so gh attestation verify finds them for the
+  # Docker Hub image as well.
+  mirror:
+    name: mirror
+    needs: plan
+    if: needs.plan.outputs.mirror != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment:
+      name: release
+      deployment: false
+    permissions:
+      contents: read
+      packages: read # reads the images from ghcr.io
+      id-token: write # gets the OIDC token for the Sigstore certificate of cosign
+    env:
+      DOCKERHUB_IMAGE: docker.io/${{ vars.DOCKERHUB_REPOSITORY }}
+    steps:
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: docker.io
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Copy, sign and verify
+        env:
+          TAGS: ${{ needs.plan.outputs.mirror }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          for tag in $(jq -r '.[]' <<<"$TAGS"); do
+            if [[ ! "$tag" =~ ^[A-Za-z0-9._-]+$ ]]; then
+              echo "::error::Unexpected tag '$tag'"
+              exit 1
+            fi
+            digest=$(docker buildx imagetools inspect "$IMAGE:$tag" --format '{{json .Manifest.Digest}}' | tr -d '"')
+            if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::$IMAGE:$tag has no digest: '$digest'"
+              exit 1
+            fi
+            # Only an image that this workflow built, signed and attested is copied and signed again
+            cosign verify "$IMAGE@$digest" \
+              --certificate-identity "https://github.com/$REPO/.github/workflows/build-image.yml@refs/heads/main" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null
+            gh attestation verify "oci://$IMAGE@$digest" --repo "$REPO" \
+              --signer-workflow "$REPO/.github/workflows/build-image.yml" \
+              --source-ref refs/heads/main --deny-self-hosted-runners
+            docker buildx imagetools create -t "$DOCKERHUB_IMAGE:$tag" "$IMAGE@$digest"
+            got=$(docker buildx imagetools inspect "$DOCKERHUB_IMAGE:$tag" --format '{{json .Manifest.Digest}}' | tr -d '"')
+            if [[ "$got" != "$digest" ]]; then
+              echo "::error::$DOCKERHUB_IMAGE:$tag points to $got, expected $digest"
+              exit 1
+            fi
+            cosign sign --yes "$DOCKERHUB_IMAGE@$digest"
+            echo "$DOCKERHUB_IMAGE:$tag = $digest"
           done

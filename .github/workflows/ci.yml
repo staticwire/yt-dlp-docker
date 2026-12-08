@@ -73,11 +73,11 @@ jobs:
           persist-credentials: false
 
       # With advanced-security off, zizmor prints its findings and fails the job; by default the
-      # action uploads them to code scanning and passes
+      # action uploads them to code scanning and passes. The zizmor version is the one the pinned
+      # action defaults to, so Dependabot moves both together.
       - name: zizmor
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
-          version: 1.33.1
           persona: pedantic
           advanced-security: false
 

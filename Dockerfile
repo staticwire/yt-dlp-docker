@@ -61,7 +61,8 @@ RUN set -eu; \
     grep -E "^[0-9a-f]{64}  ${asset}\$" SHA2-256SUMS > expected; \
     [ "$(wc -l < expected)" -eq 1 ]; \
     sha256sum -c --strict expected; \
-    install -m 0755 "${asset}" /yt-dlp
+    install -m 0755 "${asset}" /yt-dlp; \
+    install -d -m 1777 /out/downloads
 
 # FFmpeg-Builds publishes no signature, so the archive must match the SHA-256 that versions.env
 # pins (copied from the checksums.sha256 of the release when update.yml proposed it)
@@ -145,6 +146,8 @@ COPY --from=ffmpeg /out/licenses/ /usr/share/licenses/ffmpeg/
 # The license of Deno, copied from LICENSE.md of the Deno repository; its image ships none
 COPY licenses/deno-LICENSE.md /usr/share/licenses/deno/LICENSE.md
 COPY --from=verify /yt-dlp /usr/local/bin/yt-dlp
+# Writable for any user, like /tmp, so the image also works without a volume and with --user
+COPY --from=verify /out/ /
 ENV HOME=/tmp \
     XDG_CACHE_HOME=/tmp/.cache
 WORKDIR /downloads

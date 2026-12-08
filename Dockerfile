@@ -25,7 +25,7 @@ ARG DENO_DIGEST=
 ARG YT_DLP_SIGNER=AC0CBBE6848D6A873464AF4E57CF65933B5A7581
 
 # curlimages/curl provides curl and BusyBox without a package manager
-FROM --platform=$BUILDPLATFORM curlimages/curl:8.18.0@sha256:d94d07ba9e7d6de898b6d96c1a072f6f8266c687af78a74f380087a0addf5d17 AS fetch
+FROM --platform=$BUILDPLATFORM curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93 AS fetch
 ARG TARGETARCH
 ARG YT_DLP_VERSION
 WORKDIR /tmp/dl
@@ -65,7 +65,7 @@ RUN set -eu; \
 
 # FFmpeg-Builds publishes no signature, so the archive must match the SHA-256 that versions.env
 # pins (copied from the checksums.sha256 of the release when update.yml proposed it)
-FROM --platform=$BUILDPLATFORM curlimages/curl:8.18.0@sha256:d94d07ba9e7d6de898b6d96c1a072f6f8266c687af78a74f380087a0addf5d17 AS ffmpeg-fetch
+FROM --platform=$BUILDPLATFORM curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93 AS ffmpeg-fetch
 ARG TARGETARCH
 ARG FFMPEG_RELEASE
 ARG FFMPEG_VERSION
@@ -99,7 +99,7 @@ RUN set -eu; \
 # The archive needs an xz decoder with a large dictionary, which BusyBox and Debian slim lack;
 # the tarfile module of Python extracts the three files with its "data" filter, which refuses
 # links, devices and paths outside the target directory. Python never reaches the final image.
-FROM --platform=$BUILDPLATFORM python:3.14-slim-trixie@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604 AS ffmpeg
+FROM --platform=$BUILDPLATFORM python:3.15-slim-trixie@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e AS ffmpeg
 WORKDIR /tmp/dl
 COPY --from=ffmpeg-fetch /tmp/dl/ ./
 RUN python3 -I -c 'import sys, tarfile; \

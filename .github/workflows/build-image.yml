@@ -363,14 +363,14 @@ jobs:
           image: ${{ env.IMAGE }}@${{ steps.digest.outputs.digest }}
           syft-version: v1.57.2
           format: spdx-json
-          output-file: ${{ runner.temp }}/sbom/sbom.spdx.json
+          output-file: ${{ runner.temp }}/sbom.spdx.json
           upload-artifact: false
           upload-release-assets: false
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sbom
-          path: ${{ runner.temp }}/sbom/sbom.spdx.json
+          path: ${{ runner.temp }}/sbom.spdx.json
           retention-days: 1
           if-no-files-found: error
 

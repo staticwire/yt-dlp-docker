@@ -1,7 +1,6 @@
 # yt-dlp-docker
 
-[yt-dlp](https://github.com/yt-dlp/yt-dlp) container images built only from official upstream
-releases. Every part is verified, every image is signed and attested. amd64 and arm64.
+[yt-dlp](https://github.com/yt-dlp/yt-dlp) container images built only from official upstream releases, for amd64 and arm64.
 
 | Tag | Contents |
 | --- | --- |

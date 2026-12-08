@@ -65,12 +65,3 @@ docker buildx build --target runtime --load -t yt-dlp-docker:dev \
   $(sed -n 's/^\([A-Z0-9_]*\)=\(.*\)$/--build-arg \1=\2/p' versions.env) .
 .github/scripts/smoke-test.sh linux/amd64   # the tests of CI
 ```
-
-## Repository settings
-
-- Actions: "Allow GitHub Actions to create and approve pull requests" and "Allow auto-merge".
-- Ruleset on `main`: pull requests, 0 approvals, required checks `lint`, `zizmor`,
-  `image (amd64)`, `image (arm64)`.
-- Environment `release`, branch `main` only: secret `DOCKERHUB_TOKEN`, variables
-  `DOCKERHUB_USERNAME` and `DOCKERHUB_REPOSITORY`. Without them images go to GHCR only.
-- After the first publish: make the GHCR package public.

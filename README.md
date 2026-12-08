@@ -16,13 +16,13 @@ Not affiliated with the yt-dlp, FFmpeg or Deno projects.
 ```sh
 docker run --rm --read-only --tmpfs /tmp:exec \
   --user "$(id -u):$(id -g)" -v "$PWD:/downloads" \
-  ghcr.io/staticwire/yt-dlp-docker:<version> <URL>
+  staticwire/yt-dlp-docker:<version> <URL>
 ```
 
 yt-dlp unpacks itself into `/tmp`, so a read-only container needs `--tmpfs /tmp:exec`.
 
 ```dockerfile
-COPY --from=ghcr.io/staticwire/yt-dlp-docker:<version>-bin@sha256:<digest> /yt-dlp /usr/local/bin/yt-dlp
+COPY --from=staticwire/yt-dlp-docker:<version>-bin@sha256:<digest> /yt-dlp /usr/local/bin/yt-dlp
 ```
 
 ## Tags
@@ -37,7 +37,7 @@ requests that CI tests on both architectures before they merge.
 ## Verify
 
 ```sh
-cosign verify ghcr.io/staticwire/yt-dlp-docker@<digest> \
+cosign verify staticwire/yt-dlp-docker@<digest> \
   --certificate-identity https://github.com/staticwire/yt-dlp-docker/.github/workflows/build-image.yml@refs/heads/main \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```

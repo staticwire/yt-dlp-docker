@@ -1,0 +1,31 @@
+name: Publish
+
+# Publishes the images of versions.env whose tags are missing: on every push to main, and every
+# day for the merges of update.yml, whose GITHUB_TOKEN pushes start no workflow. The build runs in
+# the reusable workflow build-image.yml, which is the identity that signs.
+on:
+  schedule:
+    - cron: "37 5 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+# A publish run is never canceled, and the next one waits for it, so a version is pushed once
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  publish:
+    name: publish
+    # Forks and copies of the repository publish nothing, and the signing identity is main alone
+    if: github.repository == 'staticwire/yt-dlp-docker' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/build-image.yml # zizmor: ignore[self-repository] actionlint 1.7.12 rejects $/
+    permissions:
+      contents: read
+      packages: write # build-image.yml pushes the image, its attestations and its signature
+      id-token: write # build-image.yml signs with Sigstore certificates
+      attestations: write # build-image.yml stores the attestations on GitHub
+      artifact-metadata: write # build-image.yml records where the image is stored

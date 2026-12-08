@@ -1,0 +1,135 @@
+name: Update
+
+# Proposes newer inputs in a pull request every day; see .github/scripts/resolve-latest.sh for the
+# policy of each one. The pull request merges itself once CI passes, and publish.yml publishes it.
+on:
+  schedule:
+    - cron: "7 4 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: update
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  BRANCH: update-versions
+
+jobs:
+  update:
+    name: update
+    if: github.repository == 'staticwire/yt-dlp-docker'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # commits versions.env to the update branch through the API
+      pull-requests: write # opens the pull request and turns on its auto-merge
+      actions: write # starts CI on the branch: events of GITHUB_TOKEN start no workflow
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve the newest inputs
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          .github/scripts/resolve-latest.sh versions.env >"$RUNNER_TEMP/versions.env"
+          # The proposal must pass the same checks as the publish run
+          cp -r Dockerfile yt-dlp-signing-key.asc licenses "$RUNNER_TEMP/"
+          .github/scripts/read-versions.sh "$RUNNER_TEMP/versions.env" >/dev/null
+          if cmp -s versions.env "$RUNNER_TEMP/versions.env"; then
+            echo "versions.env is up to date"
+            echo "changed=false" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          diff -u versions.env "$RUNNER_TEMP/versions.env" || true
+          # A one-line message of at most 50 characters naming what moved; the versions go to the
+          # pull request description
+          changed=()
+          details=()
+          for pair in "YT_DLP_VERSION:yt-dlp" "FFMPEG_VERSION:FFmpeg" "DENO_VERSION:Deno"; do
+            key=${pair%%:*}
+            old=$(sed -n "s/^$key=//p" versions.env)
+            new=$(sed -n "s/^$key=//p" "$RUNNER_TEMP/versions.env")
+            if [[ "$old" != "$new" ]]; then
+              changed+=("${pair#*:}")
+              details+=("${pair#*:} $old -> $new")
+            fi
+          done
+          case ${#changed[@]} in
+            0) message="Update the pinned image digests"; details=("Only pinned digests changed") ;;
+            1) message="Update ${changed[0]}" ;;
+            2) message="Update ${changed[0]} and ${changed[1]}" ;;
+            *) message="Update ${changed[0]}, ${changed[1]} and ${changed[2]}" ;;
+          esac
+          {
+            echo "details<<EOF_DETAILS"
+            printf -- '- %s\n' "${details[@]}"
+            echo "EOF_DETAILS"
+            echo "changed=true"
+            echo "message=$message"
+          } >>"$GITHUB_OUTPUT"
+
+      # The API makes the commit, so GitHub signs it and no credential is written to disk. The
+      # commit always has main as its parent and replaces the branch in one step, so the branch
+      # never holds anything but this change. A branch that already proposes the same file is
+      # left alone, so its CI run and auto-merge go on.
+      - name: Commit to the update branch
+        id: commit
+        if: steps.resolve.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          MESSAGE: ${{ steps.resolve.outputs.message }}
+        run: |
+          if proposed=$(gh api "repos/$REPO/contents/versions.env?ref=$BRANCH" -H "Accept: application/vnd.github.raw" 2>/dev/null) &&
+            [[ "$proposed" == "$(cat "$RUNNER_TEMP/versions.env")" ]] &&
+            [[ "$(gh api "repos/$REPO/compare/main...$BRANCH" --jq .behind_by)" == 0 ]]; then
+            echo "$BRANCH already proposes this versions.env"
+            echo "updated=false" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          main=$(gh api "repos/$REPO/git/ref/heads/main" --jq .object.sha)
+          base_tree=$(gh api "repos/$REPO/git/commits/$main" --jq .tree.sha)
+          blob=$(gh api "repos/$REPO/git/blobs" -f encoding=base64 \
+            -f content="$(base64 -w0 "$RUNNER_TEMP/versions.env")" --jq .sha)
+          tree=$(jq -n --arg base "$base_tree" --arg blob "$blob" \
+            '{base_tree: $base, tree: [{path: "versions.env", mode: "100644", type: "blob", sha: $blob}]}' |
+            gh api "repos/$REPO/git/trees" --input - --jq .sha)
+          commit=$(jq -n --arg msg "$MESSAGE" --arg tree "$tree" --arg parent "$main" \
+            '{message: $msg, tree: $tree, parents: [$parent]}' |
+            gh api "repos/$REPO/git/commits" --input - --jq .sha)
+          if gh api "repos/$REPO/git/ref/heads/$BRANCH" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/$REPO/git/refs/heads/$BRANCH" -f sha="$commit" -F force=true >/dev/null
+          else
+            gh api "repos/$REPO/git/refs" -f ref="refs/heads/$BRANCH" -f sha="$commit" >/dev/null
+          fi
+          echo "updated=true" >>"$GITHUB_OUTPUT"
+
+      - name: Open the pull request
+        if: steps.commit.outputs.updated == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          MESSAGE: ${{ steps.resolve.outputs.message }}
+          DETAILS: ${{ steps.resolve.outputs.details }}
+        run: |
+          owner=${REPO%%/*}
+          number=$(gh api "repos/$REPO/pulls?state=open&head=$owner:$BRANCH" --jq '.[0].number // empty')
+          body=$(printf 'Proposed by the Update workflow. CI checks every input before the merge.\n\n%s\n' "$DETAILS")
+          if [[ -z "$number" ]]; then
+            number=$(gh api "repos/$REPO/pulls" -f title="$MESSAGE" -f head="$BRANCH" -f base=main \
+              -f body="$body" --jq .number)
+          else
+            gh api -X PATCH "repos/$REPO/pulls/$number" -f title="$MESSAGE" -f body="$body" >/dev/null
+          fi
+          echo "Pull request #$number"
+          # Auto-merge needs "Allow auto-merge" in the repository settings; without it the pull
+          # request waits for a person
+          if ! gh pr merge "$number" --repo "$REPO" --auto --squash --subject "$MESSAGE" --body ""; then
+            echo "::warning::Could not turn on auto-merge for #$number"
+          fi
+          gh workflow run ci.yml --repo "$REPO" --ref "$BRANCH"

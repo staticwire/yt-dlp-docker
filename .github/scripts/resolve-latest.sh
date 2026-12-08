@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Prints versions.env with the newest inputs that pass the update policy:
+#   yt-dlp  the latest release, at once: its fixes keep downloads working, and the build checks
+#           its signature
+#   FFmpeg  the last build of the newest finished month: yt-dlp/FFmpeg-Builds keeps month-end
+#           builds long after it prunes the daily ones, so a pinned build stays downloadable.
+#           A build of that month that appears later replaces the pin on the next daily run.
+#   Deno    the newest stable release that is at least 7 days old, like Dependabot's cooldown
+# Usage: GH_TOKEN=... resolve-latest.sh versions.env
+set -euo pipefail
+
+file=${1:?usage: resolve-latest.sh versions.env}
+now=$(date -u +%s)
+
+# yt-dlp
+yt_dlp=$(gh api repos/yt-dlp/yt-dlp/releases/latest --jq .tag_name)
+if [[ ! "$yt_dlp" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}(\.[0-9]+)?$ ]]; then
+  echo "::error::Unexpected yt-dlp tag: '$yt_dlp'" >&2
+  exit 1
+fi
+
+# FFmpeg: the newest autobuild tag of an earlier month than the current one
+month=$(date -u -d "@$now" +%Y-%m)
+ffmpeg_release=$(gh api 'repos/yt-dlp/FFmpeg-Builds/releases?per_page=100' \
+  --jq '.[] | select(.draft | not) | .tag_name' |
+  { grep -E '^autobuild-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{2}$' || true; } |
+  awk -v m="autobuild-$month" '$0 < m' | sort | tail -1 || true)
+if [[ -z "$ffmpeg_release" ]]; then
+  echo "::error::No month-end build found in yt-dlp/FFmpeg-Builds" >&2
+  exit 1
+fi
+sums=$(gh release download "$ffmpeg_release" --repo yt-dlp/FFmpeg-Builds --pattern checksums.sha256 --output -)
+line() {
+  grep -E "^[0-9a-f]{64}  ffmpeg-N-[0-9]+-g[0-9a-f]+-$1-gpl\.tar\.xz$" <<<"$sums" || true
+}
+amd64=$(line linux64)
+arm64=$(line linuxarm64)
+if [[ "$(wc -l <<<"$amd64")" != 1 || "$(wc -l <<<"$arm64")" != 1 || -z "$amd64" || -z "$arm64" ]]; then
+  echo "::error::$ffmpeg_release has no single linux64-gpl and linuxarm64-gpl archive" >&2
+  exit 1
+fi
+ffmpeg_version=$(sed -E 's/^.{64}  ffmpeg-(N-[0-9]+-g[0-9a-f]+)-linux64-gpl\.tar\.xz$/\1/' <<<"$amd64")
+if [[ "$arm64" != *"ffmpeg-$ffmpeg_version-linuxarm64-gpl.tar.xz" ]]; then
+  echo "::error::$ffmpeg_release has different versions for amd64 and arm64" >&2
+  exit 1
+fi
+
+# Deno
+cutoff=$((now - 7 * 24 * 3600))
+deno=$(gh api 'repos/denoland/deno/releases?per_page=50' \
+  --jq ".[] | select((.draft or .prerelease) | not) | select((.published_at | fromdateiso8601) <= $cutoff) | .tag_name" |
+  grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' | sort -V | tail -1 || true)
+if [[ -z "$deno" ]]; then
+  echo "::error::No Deno release found" >&2
+  exit 1
+fi
+deno_digest=$(docker buildx imagetools inspect "denoland/deno:bin-$deno" --format '{{json .Manifest}}' | jq -r .digest)
+if [[ ! "$deno_digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+  echo "::error::Unexpected digest of denoland/deno:bin-$deno: '$deno_digest'" >&2
+  exit 1
+fi
+
+# Never go back: a pinned input only moves forward
+current() {
+  sed -n "s/^$1=//p" "$file"
+}
+newer() {
+  [[ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" == "$2" ]]
+}
+newer "$(current YT_DLP_VERSION)" "$yt_dlp" || yt_dlp=$(current YT_DLP_VERSION)
+if [[ "$ffmpeg_release" < "$(current FFMPEG_RELEASE)" || "$ffmpeg_release" == "$(current FFMPEG_RELEASE)" ]]; then
+  ffmpeg_release=$(current FFMPEG_RELEASE)
+  ffmpeg_version=$(current FFMPEG_VERSION)
+  amd64="$(current FFMPEG_SHA256_AMD64)  -"
+  arm64="$(current FFMPEG_SHA256_ARM64)  -"
+fi
+if ! newer "$(current DENO_VERSION)" "$deno" || [[ "$deno" == "$(current DENO_VERSION)" ]]; then
+  deno=$(current DENO_VERSION)
+  deno_digest=$(current DENO_DIGEST)
+fi
+
+# Values from upstream stay data and never become part of a sed script
+declare -A new=(
+  [YT_DLP_VERSION]=$yt_dlp
+  [FFMPEG_RELEASE]=$ffmpeg_release
+  [FFMPEG_VERSION]=$ffmpeg_version
+  [FFMPEG_SHA256_AMD64]=${amd64:0:64}
+  [FFMPEG_SHA256_ARM64]=${arm64:0:64}
+  [DENO_VERSION]=$deno
+  [DENO_DIGEST]=$deno_digest
+)
+while IFS= read -r line || [[ -n "$line" ]]; do
+  key=${line%%=*}
+  if [[ "$line" == *=* && -n "${new[$key]+x}" ]]; then
+    printf '%s=%s\n' "$key" "${new[$key]}"
+  else
+    printf '%s\n' "$line"
+  fi
+done <"$file"

@@ -1,8 +1,8 @@
 name: Publish
 
 # Publishes the images of versions.env whose tags are missing: on every push to main, and every
-# day for the merges of update.yml, whose GITHUB_TOKEN pushes start no workflow. The build runs in
-# the reusable workflow build-image.yml, which is the identity that signs.
+# day for a version that a failed run left out. The build runs in the reusable workflow
+# build-image.yml, which is the identity that signs.
 on:
   schedule:
     - cron: "37 5 * * *"

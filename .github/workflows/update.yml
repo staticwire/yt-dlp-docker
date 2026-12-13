@@ -22,10 +22,13 @@ jobs:
     if: github.repository == 'staticwire/yt-dlp-docker'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # The key of the App is a secret of this environment, which only main can use
+    environment:
+      name: release
+      deployment: false
     permissions:
-      contents: write # commits versions.env to the update branch through the API
-      pull-requests: write # opens the pull request and turns on its auto-merge
-      actions: write # starts CI on the branch: events of GITHUB_TOKEN start no workflow
+      contents: read
+      pull-requests: read # finds the open pull request of the update branch
       issues: write # reports a failed run or a pull request that does not merge
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -74,6 +77,18 @@ jobs:
             echo "message=$message"
           } >>"$GITHUB_OUTPUT"
 
+      # GitHub runs the CI of a pull request opened with the workflow token only after an approval,
+      # and main requires that CI; a pull request of the App runs it at once
+      - name: Create the token of the App
+        id: app-token
+        if: steps.resolve.outputs.changed == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
       # The API makes the commit, so GitHub signs it and no credential is written to disk. The
       # commit always has main as its parent and replaces the branch in one step, so the branch
       # never holds anything but this change. A branch that already proposes the same file is
@@ -82,7 +97,7 @@ jobs:
         id: commit
         if: steps.resolve.outputs.changed == 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
           MESSAGE: ${{ steps.resolve.outputs.message }}
         run: |
@@ -113,7 +128,7 @@ jobs:
       - name: Open the pull request
         if: steps.commit.outputs.updated == 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
           MESSAGE: ${{ steps.resolve.outputs.message }}
           DETAILS: ${{ steps.resolve.outputs.details }}
@@ -133,7 +148,6 @@ jobs:
           if ! gh pr merge "$number" --repo "$REPO" --auto --squash --subject "$MESSAGE" --body ""; then
             echo "::warning::Could not turn on auto-merge for #$number"
           fi
-          gh workflow run ci.yml --repo "$REPO" --ref "$BRANCH"
 
       # A proposal whose CI fails stays open and is proposed again every day, so the images age
       # without a sign; an issue says so after two days. A failure of this job does the same.

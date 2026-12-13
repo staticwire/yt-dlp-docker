@@ -44,7 +44,7 @@ Images are pushed by digest and tagged only after they are attested and signed. 
 never moves: if a registry already has it on another digest, the run stops.
 
 ```sh
-IMAGE=docker.io/staticwire/yt-dlp-docker
+IMAGE=docker.io/staticwire/yt-dlp
 DIGEST=$(docker buildx imagetools inspect "$IMAGE:<tag>" --format '{{json .Manifest.Digest}}' | tr -d '"')
 
 gh attestation verify "oci://$IMAGE@$DIGEST" --repo staticwire/yt-dlp-docker \

@@ -34,7 +34,7 @@ In scope:
 - `.github/scripts/`: any way for an upstream release to put an unexpected value into
   `versions.env`, a tag or a build argument.
 - `.github/workflows/`: anything that lets a third party push, re-tag, attest or sign an image of
-  `ghcr.io/staticwire/yt-dlp-docker` or `docker.io/staticwire/yt-dlp-docker`, or leaks the
+  `ghcr.io/staticwire/yt-dlp-docker` or `docker.io/staticwire/yt-dlp`, or leaks the
   workflow token or the Docker Hub token.
 - Provenance, SBOM and signature: anything that makes `cosign verify` or `gh attestation verify`
   as described in the README accept an image this repository did not build.

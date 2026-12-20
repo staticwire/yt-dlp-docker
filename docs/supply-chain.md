@@ -25,13 +25,11 @@ merges after CI:
 - yt-dlp: each release, at once.
 - FFmpeg: the last build of each month, once it is 7 days old (upstream keeps those, it prunes
   the daily ones).
-- Deno: the newest stable release of the same major version after a 7-day cooldown. A new major
-  version is moved by hand.
+- Deno: the newest stable release after a 7-day cooldown.
 
 A failed update or publish run, and an update that has not merged after two days, open an issue.
 
-Dependabot updates actions and images with the same cooldown; digest and patch updates of images
-merge after CI, the rest waits for review.
+Dependabot updates actions and images with the same cooldown, and the daily update run turns on auto-merge for every Dependabot pull request, so each one merges after CI.
 
 ## Attestations and signatures
 

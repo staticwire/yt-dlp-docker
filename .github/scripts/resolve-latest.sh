@@ -6,9 +6,7 @@
 #           yt-dlp/FFmpeg-Builds keeps month-end builds long after it prunes the daily ones, so a
 #           pinned build stays downloadable, and the week leaves time to find and pull a bad
 #           build, since the builds carry checksums but no signature
-#   Deno    the newest stable release of the pinned major version that is at least 7 days old,
-#           like Dependabot's cooldown; a new major version waits for a person, because the
-#           tests cannot show that YouTube still works with it
+#   Deno    the newest stable release that is at least 7 days old, like Dependabot's cooldown
 # Usage: GH_TOKEN=... resolve-latest.sh versions.env
 set -euo pipefail
 
@@ -64,22 +62,12 @@ for entry in "$amd64" "$arm64"; do
 done
 
 # Deno
-deno_major=$(current DENO_VERSION | cut -d. -f1)
-if [[ ! "$deno_major" =~ ^[0-9]+$ ]]; then
-  echo "::error::Unexpected DENO_VERSION in $file" >&2
-  exit 1
-fi
-deno_releases=$(gh api 'repos/denoland/deno/releases?per_page=50' \
+deno=$(gh api 'repos/denoland/deno/releases?per_page=50' \
   --jq ".[] | select((.draft or .prerelease) | not) | select((.published_at | fromdateiso8601) <= $cutoff) | .tag_name" |
-  { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sed 's/^v//' | sort -V)
-deno=$(grep "^$deno_major\." <<<"$deno_releases" | tail -1 || true)
+  { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sed 's/^v//' | sort -V | tail -1)
 if [[ -z "$deno" ]]; then
-  echo "::error::No Deno $deno_major release found" >&2
+  echo "::error::No Deno release found" >&2
   exit 1
-fi
-newest=$(tail -1 <<<"$deno_releases")
-if [[ "${newest%%.*}" != "$deno_major" ]]; then
-  echo "::warning::Deno $newest is out; versions.env stays on Deno $deno_major until a person moves it" >&2
 fi
 deno_digest=$(docker buildx imagetools inspect "denoland/deno:bin-$deno" --format '{{json .Manifest}}' | jq -r .digest)
 if [[ ! "$deno_digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then

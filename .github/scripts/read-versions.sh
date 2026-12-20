@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Reads versions.env, checks the format of every value, and prints GitHub step outputs:
 #   version     the yt-dlp version
-#   inputs      SHA-256 over the build inputs of the runtime image: versions.env and the
-#               Dockerfile without comments and blank lines, the signing key, the license files
+#   inputs      SHA-256 over what reaches the runtime image: versions.env and the Dockerfile
+#               from the deno stage on, both without comments and blank lines, and the license
+#               of Deno
 #   build-args  one KEY=VALUE per line, for docker buildx --build-arg
 # The values become build arguments and tags, so anything unexpected stops the run.
 set -euo pipefail
@@ -51,9 +52,16 @@ for key in "${!pattern[@]}"; do
   fi
 done
 
+runtime=$(sed -n '/^FROM denoland\/deno:.* AS deno$/,$p' "$root/Dockerfile")
+if [[ -z "$runtime" ]]; then
+  echo "::error::$root/Dockerfile has no deno stage" >&2
+  exit 1
+fi
+
 inputs=$({
-  grep -vE '^[[:space:]]*(#|$)' "$file" "$root/Dockerfile"
-  cat "$root/yt-dlp-signing-key.asc" "$root/licenses/deno-LICENSE.md"
+  grep -vE '^[[:space:]]*(#|$)' "$file"
+  grep -vE '^[[:space:]]*(#|$)' <<<"$runtime"
+  cat "$root/licenses/deno-LICENSE.md"
 } | sha256sum | cut -d' ' -f1)
 
 echo "version=${value[YT_DLP_VERSION]}"

@@ -2,6 +2,7 @@ name: Update
 
 # Proposes newer inputs in a pull request every day; see .github/scripts/resolve-latest.sh for the
 # policy of each one. The pull request merges itself once CI passes, and publish.yml publishes it.
+# Dependabot pull requests get auto-merge too.
 on:
   schedule:
     - cron: "7 4 * * *"
@@ -29,7 +30,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read # finds the open pull request of the update branch
-      issues: write # reports a failed run or a pull request that does not merge
+      issues: write # reports a pull request that does not merge
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,7 +43,7 @@ jobs:
         run: |
           .github/scripts/resolve-latest.sh versions.env >"$RUNNER_TEMP/versions.env"
           # The proposal must pass the same checks as the publish run
-          cp -r Dockerfile yt-dlp-signing-key.asc licenses "$RUNNER_TEMP/"
+          cp -R Dockerfile licenses "$RUNNER_TEMP/"
           .github/scripts/read-versions.sh "$RUNNER_TEMP/versions.env" >/dev/null
           if cmp -s versions.env "$RUNNER_TEMP/versions.env"; then
             echo "versions.env is up to date"
@@ -168,8 +169,52 @@ jobs:
             fi
           fi
 
+  dependabot:
+    name: dependabot
+    if: github.repository == 'staticwire/yt-dlp-docker'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment:
+      name: release
+      deployment: false
+    permissions: {}
+    steps:
+      - name: Create the token of the App
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
+
+      - name: Turn on auto-merge for Dependabot
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          mapfile -t prs < <(gh pr list -R "$REPO" --author app/dependabot --state open \
+            --json number,autoMergeRequest --jq '.[] | select(.autoMergeRequest == null) | .number')
+          for pr in "${prs[@]}"; do
+            gh pr merge "$pr" -R "$REPO" --auto --squash
+          done
+
+  report:
+    name: report
+    needs: [update, dependabot]
+    if: failure() && github.repository == 'staticwire/yt-dlp-docker'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write # opens or comments on the issue
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Report the failure
-        if: failure()
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}

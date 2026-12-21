@@ -25,7 +25,7 @@ ARG DENO_DIGEST=
 ARG YT_DLP_SIGNER=AC0CBBE6848D6A873464AF4E57CF65933B5A7581
 
 # curlimages/curl provides curl and BusyBox without a package manager
-FROM --platform=$BUILDPLATFORM curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93 AS fetch
+FROM --platform=$BUILDPLATFORM curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c AS fetch
 ARG TARGETARCH
 ARG YT_DLP_VERSION
 WORKDIR /tmp/dl
@@ -66,7 +66,7 @@ RUN set -eu; \
 
 # FFmpeg-Builds publishes no signature, so the archive must match the SHA-256 that versions.env
 # pins (copied from the checksums.sha256 of the release when update.yml proposed it)
-FROM --platform=$BUILDPLATFORM curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93 AS ffmpeg-fetch
+FROM --platform=$BUILDPLATFORM curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c AS ffmpeg-fetch
 ARG TARGETARCH
 ARG FFMPEG_RELEASE
 ARG FFMPEG_VERSION

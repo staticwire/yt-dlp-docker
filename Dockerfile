@@ -44,7 +44,7 @@ RUN set -eu; \
 
 # Debian ships sqv, the OpenPGP signature verifier of Sequoia that apt uses, so the signature is
 # checked without installing anything.
-FROM --platform=$BUILDPLATFORM debian:13.8-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS verify
+FROM --platform=$BUILDPLATFORM debian:13.8-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS verify
 ARG YT_DLP_SIGNER
 WORKDIR /tmp/dl
 COPY yt-dlp-signing-key.asc /tmp/key.asc
@@ -131,7 +131,7 @@ COPY --from=verify /yt-dlp /yt-dlp
 
 # Runs as an unprivileged user with no entry in /etc/passwd: nothing in the image needs one.
 # yt-dlp_linux unpacks itself into /tmp, so a read-only container needs --tmpfs /tmp:exec.
-FROM debian:13.8-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
+FROM debian:13.8-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS runtime
 ARG YT_DLP_VERSION
 LABEL org.opencontainers.image.title="yt-dlp-docker" \
       org.opencontainers.image.description="Official yt-dlp with FFmpeg and Deno, every part verified against its upstream" \
